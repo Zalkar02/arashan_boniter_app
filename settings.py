@@ -22,6 +22,7 @@ from services.passport_print_service import (
     save_selected_printer,
 )
 from services.sync_controller import SyncController
+from services.sync_worker import rejected_summary
 from services.user_context_service import get_current_user_name
 from update_ui import UpdateController
 from version import __version__
@@ -289,7 +290,11 @@ class SettingsWindow(QMainWindow):
             elif hasattr(prev, "load_data"):
                 prev.load_data()
         self.statusBar().showMessage("Синхронизация завершена.", 5000)
-        QMessageBox.information(self, "Синхронизация", "Синхронизация завершена.")
+        rejected = getattr(self.sync_worker, "rejected", None) or []
+        if rejected:
+            QMessageBox.warning(self, "Синхронизация", rejected_summary(rejected))
+        else:
+            QMessageBox.information(self, "Синхронизация", "Синхронизация завершена.")
         self.sync_worker = None
 
     def _on_sync_cancelled(self):

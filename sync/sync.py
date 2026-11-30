@@ -222,6 +222,16 @@ class SyncProtocolError(RuntimeError):
     pass
 
 
+class SyncResult:
+    """Итог успешной синхронизации; истинен, даже если часть записей отклонена."""
+
+    def __init__(self, rejected=None):
+        self.rejected = list(rejected or [])
+
+    def __bool__(self):
+        return True
+
+
 def _check_stop(should_stop=None):
     if should_stop and should_stop():
         raise SyncCancelled()
@@ -864,6 +874,62 @@ def _apply_deleted_records(
     return True
 
 
+def _response_errors(response):
+    try:
+        body = response.json()
+    except ValueError:
+        return response.text.strip()
+    if isinstance(body, dict):
+        return body.get("errors") or body.get("error") or body
+    return body
+
+
+def _rejected_object(response, chunk):
+    """Запись из пачки, которую сервер отклонил (HTTP 400 с local_id), или None."""
+    if response.status_code != 400:
+        return None
+    try:
+        body = response.json()
+    except ValueError:
+        return None
+    if not isinstance(body, dict) or not body.get("errors"):
+        return None
+    local_id = _coerce_local_id(body.get("local_id"))
+    for obj in chunk:
+        if obj.id == local_id:
+            return obj
+    return None
+
+
+def _errors_text(errors):
+    if isinstance(errors, dict):
+        parts = []
+        for field, messages in errors.items():
+            if isinstance(messages, (list, tuple)):
+                messages = "; ".join(str(m) for m in messages)
+            parts.append(f"{field}: {messages}")
+        return ", ".join(parts)
+    return str(errors)
+
+
+def _describe_rejected(session: Session, model, obj, errors):
+    """Понятное описание отклонённой записи и что с ней сделать."""
+    if model is Owner:
+        sheep = session.query(Sheep).filter_by(id=obj.sheep_id).first()
+        user = session.query(User).filter_by(id=obj.owner_id).first()
+        sheep_text = getattr(sheep, "id_n", None) or f"№{obj.sheep_id}"
+        owner_text = getattr(user, "name", None) or f"№{obj.owner_id}"
+        if isinstance(errors, dict) and "owner" in errors:
+            return (
+                f"Овца {sheep_text}: хозяина «{owner_text}» нет на сервере. "
+                "Найдите её в «База данных» → «Овцы и бараны» → «Редактировать овцу» "
+                "и выберите хозяина заново."
+            )
+        return f"Овца {sheep_text}, хозяин «{owner_text}»: {_errors_text(errors)}"
+    label = MODEL_LABELS.get(MODEL_NAMES.get(model, ""), model.__name__)
+    return f"{label}, запись {obj.id}: {_errors_text(errors)}"
+
+
 def _build_upload_payload(session: Session, model, objects, client_id: str):
     payload = []
     for obj in objects:
@@ -886,6 +952,7 @@ def _sync_models_to_server(
     progress_cb=None,
     should_stop=None,
     client_id=None,
+    rejected=None,
 ):
     client_id = client_id or get_sync_client_id(session)
     for model in UPLOAD_MODELS:
@@ -924,17 +991,36 @@ def _sync_models_to_server(
         processed_ids = set()
         for chunk in _iter_upload_batches(session, model, ready):
             _check_stop(should_stop)
-            response = _request_with_auth(
-                "POST",
-                url,
-                json=_build_upload_payload(session, model, chunk, client_id),
-            )
-            if response.status_code != 200:
-                details = response.text.strip() or "без описания"
-                raise RuntimeError(
-                    f"Ошибка отправки {label}: "
-                    f"HTTP {response.status_code}: {details}"
+            chunk = list(chunk)
+            response = None
+            while chunk:
+                response = _request_with_auth(
+                    "POST",
+                    url,
+                    json=_build_upload_payload(session, model, chunk, client_id),
                 )
+                if response.status_code == 200:
+                    break
+                bad = _rejected_object(response, chunk)
+                if bad is None:
+                    details = response.text.strip() or "без описания"
+                    raise RuntimeError(
+                        f"Ошибка отправки {label}: "
+                        f"HTTP {response.status_code}: {details}"
+                    )
+                # Сервер отклоняет всю пачку из-за одной записи: откладываем её,
+                # остальное отправляем, чтобы одна запись не останавливала синхронизацию.
+                errors = _response_errors(response)
+                _log_conflict(model_name, bad.id, {"reason": "rejected", "errors": errors}, serialize(bad))
+                if rejected is not None:
+                    rejected.append(_describe_rejected(session, model, bad, errors))
+                chunk = [obj for obj in chunk if obj is not bad]
+                _emit_progress(
+                    progress_cb, "upload", model_name, processed, total,
+                    f"{label}: сервер отклонил запись {bad.id}, отправляем остальные",
+                )
+            if not chunk:
+                continue
 
             try:
                 acknowledged_ids, unresolved_ids = _apply_upload_results(
@@ -1003,22 +1089,24 @@ def _sync_models_to_server(
     return True
 
 
-def sync_to_server(session: Session, progress_cb=None, should_stop=None, client_id=None):
+def sync_to_server(session: Session, progress_cb=None, should_stop=None, client_id=None, rejected=None):
     return _sync_models_to_server(
         session,
         progress_cb=progress_cb,
         should_stop=should_stop,
         client_id=client_id,
+        rejected=rejected,
     )
 
 
-def sync_owner_to_server(session: Session, owner_id: int, progress_cb=None, should_stop=None, client_id=None):
+def sync_owner_to_server(session: Session, owner_id: int, progress_cb=None, should_stop=None, client_id=None, rejected=None):
     return _sync_models_to_server(
         session,
         candidates_by_model=_get_owner_scope_objects(session, owner_id),
         progress_cb=progress_cb,
         should_stop=should_stop,
         client_id=client_id,
+        rejected=rejected,
     )
 
 
@@ -1184,10 +1272,12 @@ def _run_sync_workflow(owner_id=None, progress_cb=None, should_stop=None):
             if owner_id is None else "Отправка данных хозяйства..."
         )
         _emit_progress(progress_cb, "upload", "", 0, 0, upload_message)
+        rejected = []
         upload_kwargs = {
             "progress_cb": progress_cb,
             "should_stop": should_stop,
             "client_id": client_id,
+            "rejected": rejected,
         }
         if owner_id is None:
             sync_to_server(session, **upload_kwargs)
@@ -1207,7 +1297,8 @@ def _run_sync_workflow(owner_id=None, progress_cb=None, should_stop=None):
             should_stop=should_stop,
         )
         update_last_sync_time(sync_until)
-        return True
+        # список отклонённых сервером записей (они остались на компьютере)
+        return SyncResult(rejected)
     finally:
         session.close()
 

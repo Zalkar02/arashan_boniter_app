@@ -396,7 +396,9 @@ class DatabaseBrowserWindow(QMainWindow):
             QMessageBox.warning(self, "Овцы", "Овца не найдена.")
             return
 
-        editor = SheepCreateWindow(owner_id=getattr(sheep, "owner_id", None), parent=self)
+        # Хозяина здесь можно сменить: так исправляют овцу, записанную не на того
+        # хозяина или на хозяина, удалённого на сервере. Текущий выбран по умолчанию.
+        editor = SheepCreateWindow(owner_id=None, parent=self)
         editor.prev = self
         editor.load_for_edit(sheep.id)
         editor.created.connect(lambda _sid: self.reload_sheep())

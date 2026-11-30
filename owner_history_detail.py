@@ -33,6 +33,7 @@ from services.passport_print_service import (
 from services.payment_service import create_payment, refresh_payment_statuses
 from services.sheep_service import soft_delete_sheep_record
 from services.sync_controller import SyncController
+from services.sync_worker import rejected_summary
 
 try:
     from db.models import Application, Sheep, User, Owner
@@ -600,7 +601,11 @@ class OwnerHistoryDetailWindow(QMainWindow):
         if prev is not None and hasattr(prev, "reload"):
             prev.reload()
         self.statusBar().showMessage("Синхронизация хозяйства завершена.", 5000)
-        QMessageBox.information(self, "Синхронизация", "Синхронизация хозяйства завершена.")
+        rejected = getattr(self.sync_worker, "rejected", None) or []
+        if rejected:
+            QMessageBox.warning(self, "Синхронизация", rejected_summary(rejected))
+        else:
+            QMessageBox.information(self, "Синхронизация", "Синхронизация хозяйства завершена.")
         self.sync_worker = None
 
     def _on_sync_cancelled(self):

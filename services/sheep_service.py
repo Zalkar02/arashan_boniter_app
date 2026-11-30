@@ -107,20 +107,30 @@ def save_sheep_bundle(session, payload: dict):
             .filter_by(sheep_id=sheep.id, owner_bool=True)
             .all()
         )
+        # Связь, которая ещё не дошла до сервера, просто исправляем: истории на
+        # сервере у неё нет. Так чинится связь с хозяином, удалённым на сервере:
+        # иначе она осталась бы в очереди и сервер отклонял бы её каждый раз.
+        unsent = next((link for link in active_links if not link.remote_id and not link.is_deleted), None)
+        if unsent is not None:
+            active_links = [link for link in active_links if link is not unsent]
+            unsent.owner_id = owner_id
+            unsent.updated_at = utcnow_naive()
+            unsent.synced = False
         for link in active_links:
             link.owner_bool = False
             link.date2 = change_date
             link.updated_at = utcnow_naive()
             link.synced = False
-        new_link = Owner(
-            sheep_id=sheep.id,
-            owner_id=owner_id,
-            owner_bool=True,
-            date1=change_date,
-            date2=change_date,
-        )
-        new_link.synced = False
-        session.add(new_link)
+        if unsent is None:
+            new_link = Owner(
+                sheep_id=sheep.id,
+                owner_id=owner_id,
+                owner_bool=True,
+                date1=change_date,
+                date2=change_date,
+            )
+            new_link.synced = False
+            session.add(new_link)
 
     for relative_idn in payload.get("parent_idns", ()):
         if not relative_idn or relative_idn == idn:

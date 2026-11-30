@@ -13,7 +13,7 @@ from PyQt5.QtWidgets import QApplication, QLabel, QMainWindow
 
 from auth_state import AuthState
 from services.auth_service import load_tokens
-from services.sync_worker import SyncWorker
+from services.sync_worker import SyncWorker, rejected_summary
 
 
 def _env_seconds(name, default):
@@ -153,10 +153,17 @@ class SyncController(QObject):
 
     def _on_finished_ok(self):
         self._last_success = datetime.datetime.now()
-        self._set_status(
-            f"Синхронизировано в {self._last_success:%H:%M}",
-            "Данные отправлены на сервер и получены с него.",
-        )
+        rejected = list(getattr(self._worker, "rejected", None) or [])
+        if rejected:
+            self._set_status(
+                f"Синхронизировано в {self._last_success:%H:%M}, не принято записей: {len(rejected)}",
+                rejected_summary(rejected),
+            )
+        else:
+            self._set_status(
+                f"Синхронизировано в {self._last_success:%H:%M}",
+                "Данные отправлены на сервер и получены с него.",
+            )
         self.sync_finished.emit(True)
 
     def _on_cancelled(self):

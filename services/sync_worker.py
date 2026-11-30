@@ -28,6 +28,8 @@ class SyncWorker(QThread):
         super().__init__(parent)
         self.owner_id = owner_id
         self._stop_requested = False
+        # записи, которые сервер отклонил; синхронизация остального прошла
+        self.rejected = []
 
     def start(self, *args, **kwargs):
         # выполняется в потоке окна, где живёт общая сессия
@@ -49,6 +51,7 @@ class SyncWorker(QThread):
                 ok = run_sync(progress_cb=self._emit_progress, should_stop=self._should_stop)
             else:
                 ok = run_owner_sync(self.owner_id, progress_cb=self._emit_progress, should_stop=self._should_stop)
+            self.rejected = list(getattr(ok, "rejected", None) or [])
             if not ok:
                 self.failed.emit("Синхронизация завершилась с ошибками. last_sync.txt не обновлен.")
                 return
@@ -59,3 +62,16 @@ class SyncWorker(QThread):
             self.failed.emit(describe_sync_error(exc))
             return
         self.finished_ok.emit()
+
+
+def rejected_summary(rejected, limit=5):
+    """Текст для окна: что не отправлено и что делать."""
+    if not rejected:
+        return ""
+    lines = list(rejected[:limit])
+    if len(rejected) > limit:
+        lines.append(f"…и ещё {len(rejected) - limit}")
+    return (
+        f"Сервер не принял записей: {len(rejected)}. Они сохранены на компьютере, "
+        "остальное синхронизировано.\n\n" + "\n".join(lines)
+    )
