@@ -22,7 +22,7 @@ from services.passport_print_service import (
     save_selected_printer,
 )
 from services.sync_controller import SyncController
-from services.sync_worker import rejected_summary
+from services.sync_worker import missing_owner_link_ids, rejected_summary
 from services.user_context_service import get_current_user_name
 from update_ui import UpdateController
 from version import __version__
@@ -291,9 +291,11 @@ class SettingsWindow(QMainWindow):
                 prev.load_data()
         self.statusBar().showMessage("Синхронизация завершена.", 5000)
         rejected = getattr(self.sync_worker, "rejected", None) or []
-        if rejected:
-            QMessageBox.warning(self, "Синхронизация", rejected_summary(rejected))
-        else:
+        # связи с удалённым хозяином исправляются в окне выбора хозяина (SyncController)
+        others = [e for e in rejected if not (isinstance(e, dict) and e.get("missing_owner_link_id"))]
+        if others:
+            QMessageBox.warning(self, "Синхронизация", rejected_summary(others))
+        elif not missing_owner_link_ids(rejected):
             QMessageBox.information(self, "Синхронизация", "Синхронизация завершена.")
         self.sync_worker = None
 

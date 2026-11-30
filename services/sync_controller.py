@@ -13,7 +13,7 @@ from PyQt5.QtWidgets import QApplication, QLabel, QMainWindow
 
 from auth_state import AuthState
 from services.auth_service import load_tokens
-from services.sync_worker import SyncWorker, rejected_summary
+from services.sync_worker import SyncWorker, missing_owner_link_ids, rejected_summary
 
 
 def _env_seconds(name, default):
@@ -71,6 +71,9 @@ class SyncController(QObject):
         self._worker_is_auto = False
         self._last_success = None
         self._status = ("Синхронизация: ещё не выполнялась", "")
+        # связи с удалённым на сервере хозяином, по которым окно выбора уже показывали
+        self._owner_fix_shown = set()
+        self._owner_fix_open = False
         self._timer = QTimer(self)
         self._timer.timeout.connect(self._auto_tick)
         self._first_timer = QTimer(self)
@@ -164,7 +167,47 @@ class SyncController(QObject):
                 f"Синхронизировано в {self._last_success:%H:%M}",
                 "Данные отправлены на сервер и получены с него.",
             )
+        link_ids = missing_owner_link_ids(rejected)
+        # после ручной синхронизации окно показываем всегда, после фоновой — один раз
+        if link_ids and (not self._worker_is_auto or not set(link_ids) <= self._owner_fix_shown):
+            self._owner_fix_shown.update(link_ids)
+            # после того как окно синхронизации обработает своё завершение
+            QTimer.singleShot(0, lambda ids=link_ids: self.show_owner_fix(ids))
         self.sync_finished.emit(True)
+
+    # --- хозяин удалён на сервере ------------------------------------------
+
+    def show_owner_fix(self, link_ids):
+        """Окно выбора нового хозяина; после сохранения — снова синхронизация."""
+        if self._owner_fix_open:
+            return
+        from owner_fix_dialog import OwnerFixDialog
+        from services.db_service import get_db
+
+        session = get_db()
+        dialog = OwnerFixDialog(session, link_ids, QApplication.activeWindow())
+        if not dialog.rows:
+            dialog.deleteLater()
+            return
+        self._owner_fix_open = True
+        try:
+            accepted = dialog.exec_() == dialog.Accepted
+        finally:
+            self._owner_fix_open = False
+        if accepted and dialog.saved_count:
+            self._set_status("Синхронизация: хозяин выбран, отправляем…", "")
+            self.start_when_idle()
+        dialog.deleteLater()
+
+    def start_when_idle(self, attempts=40):
+        """Запустить синхронизацию, как только закончится текущая."""
+        if self.is_busy() or self._worker is not None:
+            if attempts > 0:
+                QTimer.singleShot(500, lambda: self.start_when_idle(attempts - 1))
+            return
+        worker = self.create_worker()
+        if worker is not None:
+            worker.start()
 
     def _on_cancelled(self):
         self._set_status(self._idle_text("остановлена"), "")

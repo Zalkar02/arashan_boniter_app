@@ -7,7 +7,7 @@ from unittest.mock import MagicMock, patch
 
 from db.models import Color, Owner, Sheep, User, init_db
 from services.sheep_service import save_sheep_bundle
-from services.sync_worker import rejected_summary
+from services.sync_worker import missing_owner_link_ids, rejected_summary
 from sync import sync as sync_module
 
 
@@ -79,9 +79,9 @@ class RejectedUploadTests(unittest.TestCase):
         self.assertIsNone(self.bad.remote_id)
         self.assertTrue(self.good.synced)
         self.assertEqual(len(rejected), 1)
-        self.assertIn("996000000000001", rejected[0])
-        self.assertIn("Удалённый дубль", rejected[0])
-        self.assertIn("выберите хозяина заново", rejected[0])
+        self.assertIn("996000000000001", rejected[0]["text"])
+        self.assertIn("Удалённый дубль", rejected[0]["text"])
+        self.assertEqual(missing_owner_link_ids(rejected), [self.bad.id])
         self.assertEqual(log_conflict.call_args.args[2]["reason"], "rejected")
         self.assertIn("1", rejected_summary(rejected))
 

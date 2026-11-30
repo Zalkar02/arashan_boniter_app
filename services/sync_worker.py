@@ -64,11 +64,24 @@ class SyncWorker(QThread):
         self.finished_ok.emit()
 
 
+def _rejected_text(entry):
+    return entry.get("text", "") if isinstance(entry, dict) else str(entry)
+
+
+def missing_owner_link_ids(rejected):
+    """Связи, у которых хозяина нет на сервере: их можно исправить в окне выбора хозяина."""
+    return [
+        entry["missing_owner_link_id"]
+        for entry in rejected or []
+        if isinstance(entry, dict) and entry.get("missing_owner_link_id")
+    ]
+
+
 def rejected_summary(rejected, limit=5):
     """Текст для окна: что не отправлено и что делать."""
     if not rejected:
         return ""
-    lines = list(rejected[:limit])
+    lines = [_rejected_text(entry) for entry in rejected[:limit]]
     if len(rejected) > limit:
         lines.append(f"…и ещё {len(rejected) - limit}")
     return (

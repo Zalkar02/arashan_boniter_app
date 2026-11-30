@@ -33,7 +33,7 @@ from services.passport_print_service import (
 from services.payment_service import create_payment, refresh_payment_statuses
 from services.sheep_service import soft_delete_sheep_record
 from services.sync_controller import SyncController
-from services.sync_worker import rejected_summary
+from services.sync_worker import missing_owner_link_ids, rejected_summary
 
 try:
     from db.models import Application, Sheep, User, Owner
@@ -602,9 +602,11 @@ class OwnerHistoryDetailWindow(QMainWindow):
             prev.reload()
         self.statusBar().showMessage("Синхронизация хозяйства завершена.", 5000)
         rejected = getattr(self.sync_worker, "rejected", None) or []
-        if rejected:
-            QMessageBox.warning(self, "Синхронизация", rejected_summary(rejected))
-        else:
+        # связи с удалённым хозяином исправляются в окне выбора хозяина (SyncController)
+        others = [e for e in rejected if not (isinstance(e, dict) and e.get("missing_owner_link_id"))]
+        if others:
+            QMessageBox.warning(self, "Синхронизация", rejected_summary(others))
+        elif not missing_owner_link_ids(rejected):
             QMessageBox.information(self, "Синхронизация", "Синхронизация хозяйства завершена.")
         self.sync_worker = None
 

@@ -913,21 +913,23 @@ def _errors_text(errors):
 
 
 def _describe_rejected(session: Session, model, obj, errors):
-    """Понятное описание отклонённой записи и что с ней сделать."""
+    """Отклонённая запись: понятный текст и, если дело в хозяине, id связи для его замены."""
+    model_name = MODEL_NAMES.get(model, "")
+    entry = {"model": model_name, "local_id": obj.id, "missing_owner_link_id": None}
     if model is Owner:
         sheep = session.query(Sheep).filter_by(id=obj.sheep_id).first()
         user = session.query(User).filter_by(id=obj.owner_id).first()
         sheep_text = getattr(sheep, "id_n", None) or f"№{obj.sheep_id}"
         owner_text = getattr(user, "name", None) or f"№{obj.owner_id}"
         if isinstance(errors, dict) and "owner" in errors:
-            return (
-                f"Овца {sheep_text}: хозяина «{owner_text}» нет на сервере. "
-                "Найдите её в «База данных» → «Овцы и бараны» → «Редактировать овцу» "
-                "и выберите хозяина заново."
-            )
-        return f"Овца {sheep_text}, хозяин «{owner_text}»: {_errors_text(errors)}"
-    label = MODEL_LABELS.get(MODEL_NAMES.get(model, ""), model.__name__)
-    return f"{label}, запись {obj.id}: {_errors_text(errors)}"
+            entry["missing_owner_link_id"] = obj.id
+            entry["text"] = f"Овца {sheep_text}: хозяина «{owner_text}» нет на сервере, выберите нового."
+        else:
+            entry["text"] = f"Овца {sheep_text}, хозяин «{owner_text}»: {_errors_text(errors)}"
+        return entry
+    label = MODEL_LABELS.get(model_name, model.__name__)
+    entry["text"] = f"{label}, запись {obj.id}: {_errors_text(errors)}"
+    return entry
 
 
 def _build_upload_payload(session: Session, model, objects, client_id: str):

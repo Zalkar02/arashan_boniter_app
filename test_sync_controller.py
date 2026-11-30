@@ -28,6 +28,10 @@ def _wait_finished(ctrl, timeout_ms=5000):
     ctrl.sync_finished.connect(lambda _ok: loop.quit())
     QTimer.singleShot(timeout_ms, loop.quit)
     loop.exec_()
+    # сигнал о завершении приходит чуть раньше, чем поток действительно заканчивается
+    worker = ctrl._worker
+    if worker is not None:
+        worker.wait(timeout_ms)
     QApplication.processEvents()
 
 
@@ -112,3 +116,34 @@ def test_database_locked_is_explained(controller, monkeypatch):
     worker.start()
     _wait_finished(controller)
     assert messages == [sw.DATABASE_LOCKED_MESSAGE]
+
+
+def _rejected_result(link_id):
+    from sync.sync import SyncResult
+    return SyncResult([{
+        "model": "owner", "local_id": link_id, "missing_owner_link_id": link_id,
+        "text": "Овца 1: хозяина нет на сервере",
+    }])
+
+
+def test_missing_owner_opens_fix_window_once_for_auto_sync(controller, monkeypatch):
+    shown = []
+    monkeypatch.setattr(controller, "show_owner_fix", shown.append)
+    monkeypatch.setattr(sw, "run_sync", lambda **kw: _rejected_result(7))
+    for _ in range(2):
+        controller._auto_tick()
+        _wait_finished(controller)
+        QApplication.processEvents()
+    assert shown == [[7]]
+    assert "не принято записей: 1" in controller.status()[0]
+
+
+def test_missing_owner_opens_fix_window_after_manual_sync(controller, monkeypatch):
+    shown = []
+    monkeypatch.setattr(controller, "show_owner_fix", shown.append)
+    monkeypatch.setattr(sw, "run_sync", lambda **kw: _rejected_result(7))
+    for _ in range(2):
+        controller.create_worker().start()
+        _wait_finished(controller)
+        QApplication.processEvents()
+    assert shown == [[7], [7]]
